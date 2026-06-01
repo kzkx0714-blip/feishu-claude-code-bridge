@@ -40,25 +40,32 @@ export async function runRegistrationWizard(): Promise<AppConfig> {
     },
   };
 
-  // Bootstrap the QR scanner as the initial admin. Without this seed the
-  // /config gate stays open to everyone in any chat the bot joins, making
-  // it awkward to ever tighten things (the operator would need to hand-edit
-  // config.json to set the first admin).
-  //
-  // `allowedUsers` and `allowedChats` stay empty (unrestricted) by default
-  // so the bot remains inviteable and responds anywhere it's invited; the
-  // operator can tighten via /config later.
-  if (operatorOpenId) {
-    cfg.preferences = {
-      access: { admins: [operatorOpenId] },
-    };
-    console.log(`  Admin:   ${operatorOpenId} (你自己，已自动加入管理员名单)`);
-  } else {
-    console.log(
-      '  ⚠️ 未拿到扫码用户的 open_id；管理员列表留空 = 所有用户都能跑敏感命令。' +
-        '\n     你可以稍后在飞书发 /config 手动设置管理员。',
+  // Bootstrap the QR scanner as the initial owner — both admin and the only
+  // initial entry in `allowedUsers`. Under fail-secure access defaults
+  // (schema.ts: empty lists = deny), this seed is what lets the operator
+  // reach their own bot after registration; without it the bot would refuse
+  // every message including the operator's own DMs. `allowedChats` stays
+  // empty (no group permitted until /config adds one) — p2p is gated by
+  // allowedUsers + admin bypass and is unaffected by this list.
+  if (!operatorOpenId) {
+    // Fail-secure: no open_id means no one can pass the user gate.
+    // Refuse to persist a half-baked config; the caller catches and prompts retry.
+    throw new Error(
+      '扫码成功但未拿到 open_id（user_info.open_id 为空）。\n' +
+        '没有 open_id 无法把你设为 bot 管理员，bot 启动后任何人都没法用它。\n' +
+        '请重新跑 `lark-channel-bridge run` 重试扫码。',
     );
   }
+  cfg.preferences = {
+    access: {
+      admins: [operatorOpenId],
+      allowedUsers: [operatorOpenId],
+    },
+  };
+  console.log(`  Owner:   ${operatorOpenId} (你自己，已设为管理员 + 唯一可访问用户)`);
+  console.log(
+    '           其他人想用 bot：在飞书 DM bot 发 /config，在「用户白名单」里加他们的 open_id。',
+  );
 
   console.log('');
   return cfg;

@@ -370,7 +370,8 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
 
   // Access control. Silent drop — replying would reveal the bot to
   // unauthorized users and let them spam the chat with denial messages.
-  // Operator-defined lists; both empty = allow all (back-compat).
+  // Fail-secure: empty allowedUsers / allowedChats = deny (see schema.ts).
+  // Admins always bypass `allowedUsers` (escape hatch from misconfig).
   if (!isUserAllowed(controls.cfg, msg.senderId)) {
     log.info('intake', 'skip-not-allowed-user', {
       scope,
