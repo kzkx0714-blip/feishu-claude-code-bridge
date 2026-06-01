@@ -37,6 +37,7 @@ import type { WorkspaceStore } from '../workspace/store';
 import { ActiveRuns, type RunHandle } from './active-runs';
 import { ChatModeCache, type ChatMode } from './chat-mode-cache';
 import { handleCommentMention } from './comments';
+import { formatRejection, scanForDangerousPatterns } from './dangerous-patterns';
 import { expandInteractiveCard } from './interactive-card';
 import { startKeepalive } from './keepalive';
 import { configureNetwork } from './network-config';
@@ -423,7 +424,35 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     return;
   }
 
-  const size = pending.push(scope, msg);
+  // Bridge-layer guard against high-risk content before Claude sees it.
+  // The operator already passed the access gate above, so this isn't about
+  // identity — it's about catching autocorrect mistakes, indirect prompt
+  // injection from attachments, and stale chat scrollback. `/yolo ` prefix
+  // strips the guard for the current message; downstream sees the message
+  // with the prefix removed.
+  const scan = scanForDangerousPatterns(
+    msg.content,
+    controls.cfg.preferences?.dangerousPatterns,
+  );
+  if (scan.matches.length > 0) {
+    log.warn('intake', 'reject-dangerous', {
+      scope,
+      sender: msg.senderId.slice(-6),
+      labels: scan.matches.map((m) => m.label),
+    });
+    const sendOpts = {
+      replyTo: msg.messageId,
+      ...(chatMode === 'topic' && msg.threadId ? { replyInThread: true } : {}),
+    };
+    await channel.send(msg.chatId, { markdown: formatRejection(scan.matches) }, sendOpts);
+    return;
+  }
+  if (scan.bypassed) {
+    log.warn('intake', 'yolo-bypass', { scope, sender: msg.senderId.slice(-6) });
+  }
+  const msgForClaude = scan.bypassed ? { ...msg, content: scan.text } : msg;
+
+  const size = pending.push(scope, msgForClaude);
   log.info('intake', 'queued', { scope, queueSize: size, debounceMs: DEBOUNCE_MS });
 }
 

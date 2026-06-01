@@ -76,6 +76,24 @@ export type MessageReplyMode = 'card' | 'markdown' | 'text';
  * persisting the lists requires the operator to look up open_ids/chat_ids
  * out-of-band anyway).
  */
+/**
+ * Bridge-layer dangerous-pattern guard config. The default rule set
+ * (rm -rf, sudo, curl|sh, .pem, .aws/credentials, ssh private keys, git
+ * URLs with embedded tokens, fork bombs, mkfs/dd-to-disk) always applies
+ * unless explicitly silenced via `allow`. `extra` lets the operator add
+ * deployment-specific rules without forking the source.
+ */
+export interface DangerousPatternsConfig {
+  /** Additional regex patterns. Each tried with the JS RegExp constructor;
+   * an invalid pattern is dropped silently (scanForDangerousPatterns returns
+   * matches from only the valid ones — failing the whole scan because of one
+   * bad regex would be worse than missing one rule). */
+  extra?: Array<{ label: string; reason: string; pattern: string; flags?: string }>;
+  /** Labels of built-in rules to silence. Useful if a particular default
+   * turns out to be too noisy for the operator's actual workflow. */
+  allow?: string[];
+}
+
 export interface AppAccess {
   /** open_id whitelist for who can interact with the bot (DM + group @bot).
    * Empty/undefined = allow everyone. */
@@ -132,6 +150,14 @@ export interface AppPreferences {
   requireMentionInGroup?: boolean;
   /** Access control — user/chat allowlists + admin gating. See AppAccess. */
   access?: AppAccess;
+  /**
+   * Bridge-layer prefilter for messages that look high-risk (rm -rf, sudo,
+   * curl|sh, .pem paths, etc). Defaults always apply; this field lets the
+   * operator silence specific defaults via `allow` or extend with
+   * domain-specific rules via `extra`. See `bot/dangerous-patterns.ts` for
+   * the rule list and rationale. Undefined/missing = defaults only.
+   */
+  dangerousPatterns?: DangerousPatternsConfig;
   /**
    * Grace period (ms) between SIGTERM and SIGKILL when killing the claude
    * subprocess. Bumped from a hardcoded 500ms because claude often has its
