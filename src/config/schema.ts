@@ -114,10 +114,18 @@ export interface AppPreferences {
    */
   maxConcurrentRuns?: number;
   /**
-   * Global default idle-timeout for claude runs, in minutes. When set,
-   * if claude emits no stream event for this long the bridge kills the
-   * run as presumed-hung. Undefined / 0 = no timeout (the default — runs
-   * can hang indefinitely). Per-scope `/timeout` overrides this.
+   * Global default idle-timeout for claude runs, in minutes. If claude emits
+   * no stream event for this long the bridge kills the run as presumed-hung.
+   * Per-scope `/timeout` overrides this.
+   *
+   * Semantics:
+   *   - undefined / not set: defaults to 30 minutes. This protects the "I'm
+   *     away from my Mac" deployment scenario where a hung claude is
+   *     invisible until the operator returns — 30 idle minutes (no stream
+   *     output at all) means something is genuinely stuck, not slow.
+   *   - 0: explicit opt-out. Runs can hang indefinitely. Pick this if you
+   *     have long-running batches that legitimately stay quiet for hours.
+   *   - N > 0: N minutes (clamped to [1, 120]).
    */
   runIdleTimeoutMinutes?: number;
   /**
@@ -265,7 +273,15 @@ export function isAdmin(cfg: AppConfig, senderId: string): boolean {
 
 export function getRunIdleTimeoutMs(cfg: AppConfig): number | undefined {
   const raw = cfg.preferences?.runIdleTimeoutMinutes;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return undefined;
+  // Explicit 0 = opt-out, return undefined (no timeout). This is the only
+  // way the operator can disable the watchdog now that the default is on.
+  if (raw === 0) return undefined;
+  // Undefined / NaN / negative = use the safe default (30 minutes). 30 idle
+  // minutes is genuinely-hung territory; legitimate long claude runs almost
+  // always emit *something* (tool-call progress, partial text) more often.
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    return 30 * 60_000;
+  }
   const clamped = Math.min(Math.max(Math.floor(raw), 1), 120);
   return clamped * 60_000;
 }
