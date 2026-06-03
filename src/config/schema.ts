@@ -69,23 +69,25 @@ export interface SecretsConfig {
 export type MessageReplyMode = 'card' | 'markdown' | 'text';
 
 /**
- * Access control settings. All three lists default to "no restriction" when
- * empty / undefined, so existing deployments are not broken on upgrade.
- * Operators that want a hardened deployment fill these in via
- * `~/.lark-channel/config.json` (no CLI surface yet — by design, since
- * persisting the lists requires the operator to look up open_ids/chat_ids
- * out-of-band anyway).
+ * Access control settings. Fail-secure semantics: all three lists default to
+ * "no one" when empty / undefined. The wizard seeds the QR scanner's open_id
+ * into `admins` + `allowedUsers` on first registration so the operator can
+ * always reach their own bot; everyone else must be explicitly added via
+ * `/config`. Admins always bypass `allowedUsers` — that's the escape hatch
+ * if the operator misconfigures the user list and locks themselves out
+ * (they can still DM as admin and fix it).
  */
 export interface AppAccess {
   /** open_id whitelist for who can interact with the bot (DM + group @bot).
-   * Empty/undefined = allow everyone. */
+   * Empty/undefined = no one is allowed (admins still pass via bypass). */
   allowedUsers?: string[];
-  /** chat_id whitelist for chats the bot responds in. Empty/undefined =
-   * respond in all chats it's invited to. */
+  /** chat_id whitelist for groups the bot responds in. p2p is unaffected by
+   * this list (handled by `allowedUsers` + DM-only delivery). Empty/undefined
+   * = no group is allowed. */
   allowedChats?: string[];
   /** open_id list with admin privileges. Gates sensitive commands
-   * (/account, /config, /exit, /reconnect, /doctor, /cd, /ws). Empty /
-   * undefined = no admin restriction (every allowed user is an admin). */
+   * (/account, /config, /exit, /reconnect, /doctor, /cd, /ws) AND bypasses
+   * `allowedUsers`. Empty/undefined = no admin (admin commands refused). */
   admins?: string[];
 }
 
@@ -241,26 +243,42 @@ export function getAgentStopGraceMs(cfg: AppConfig): number {
   return Math.min(30_000, Math.max(100, Math.floor(raw)));
 }
 
-/** True when `senderId` may interact with the bot. Empty list = allow all. */
+/** True when `senderId` may interact with the bot. Fail-secure: empty list =
+ * deny. Admins always pass — that's the escape hatch if `allowedUsers` is
+ * misconfigured and locks the operator out. */
 export function isUserAllowed(cfg: AppConfig, senderId: string): boolean {
+  if (isAdmin(cfg, senderId)) return true;
   const list = cfg.preferences?.access?.allowedUsers;
-  if (!list || list.length === 0) return true;
+  if (!list || list.length === 0) return false;
   return list.includes(senderId);
 }
 
-/** True when `chatId` is one the bot will respond in. Empty list = allow all. */
+/** True when `chatId` is a group the bot will respond in. Fail-secure: empty
+ * list = deny. p2p is short-circuited by the caller (channel.ts) so this
+ * gate only applies to groups. */
 export function isChatAllowed(cfg: AppConfig, chatId: string): boolean {
   const list = cfg.preferences?.access?.allowedChats;
-  if (!list || list.length === 0) return true;
+  if (!list || list.length === 0) return false;
   return list.includes(chatId);
 }
 
-/** True when `senderId` has admin privileges. Empty list = no admin
- * restriction (every allowed user can run admin commands). */
+/** True when `senderId` has admin privileges. Fail-secure: empty list = no
+ * admin (admin commands like /config, /cd, /ws are refused for everyone
+ * until at least one admin is configured). */
 export function isAdmin(cfg: AppConfig, senderId: string): boolean {
   const list = cfg.preferences?.access?.admins;
-  if (!list || list.length === 0) return true;
+  if (!list || list.length === 0) return false;
   return list.includes(senderId);
+}
+
+/** True when access control has at least one admin configured. Used by
+ * startup preflight to refuse boot if the operator hasn't completed the
+ * wizard or has manually wiped the admins list — without an admin, the bot
+ * is effectively bricked (no one can pass the user gate or run admin
+ * commands), so we'd rather fail loudly at startup than silently. */
+export function isAccessConfigured(cfg: AppConfig): boolean {
+  const admins = cfg.preferences?.access?.admins;
+  return Array.isArray(admins) && admins.length > 0;
 }
 
 export function getRunIdleTimeoutMs(cfg: AppConfig): number | undefined {
