@@ -186,11 +186,53 @@ grep '"event":"enter"' ~/.lark-channel/logs/$(date +%Y-%m-%d).log | tail -5
 
 手改完之后**重启 bridge** 或者**找一个被允许的会话发 `/reconnect`** 让新配置生效。日常调整还是用 `/config` 表单更省事，直接改文件主要用在"部署脚本里预填"之类的场景。
 
+## 远程运维 / 出门部署 SOP
+
+bot 真正的用武之地是「人离开了 Mac，但还想用上面的 Claude Code」。这条链路有三个常见死法 —— 装 daemon 之前过一遍：
+
+### 1. Mac 必须不睡眠
+
+launchd 会自动拉起被杀的 bot 进程，但 Mac 进入深度睡眠时 launchd 自己也暂停，WS 长连断开直到你按键唤醒。
+
+```bash
+# 临时方案（保留默认电源策略）：caffeinate 包裹启动
+caffeinate -i lark-channel-bridge start
+
+# 长期方案（开发者机器，推荐）：永不睡眠，显示器可睡
+sudo pmset -a sleep 0 displaysleep 10
+```
+
+bridge 启动时会跑 `pmset -g` 检查并警告，但不强制 —— 电源策略由你自己负责。
+
+### 2. 必须接电源 + 稳定网
+
+电池供电 + 出门几小时 = bot 离线没人发现。启动时也跑 `pmset -g batt` 检查，电池供电会警告。
+
+无线网不稳同样会让 WS 频繁断重连 —— 优先有线 / 稳定 5GHz Wi-Fi，避免咖啡店 captive portal。bridge 启动会 HEAD 探测 `open.feishu.cn` + `open.larksuite.com`，5 秒内两个都没响应就警告。
+
+### 3. claude 子进程假死有兜底（默认开启）
+
+Claude CLI 偶尔会卡住（网络 hang、server 故障、内部死循环），表现为卡片定格。bridge 自带 idle timeout 守护：
+
+- **默认 30 分钟无 stream 事件 → 自动 SIGTERM**。卡片末尾标 "⏱ N 分钟无响应，已自动终止"。
+- `/timeout 10` 改 10 分钟（per-session）；`/timeout 0` 关掉本 session 守护；`/timeout default` 回退到全局值。
+- 全局值在 `/config` 表单 → "默认 idle timeout"。
+- 想彻底关：`~/.lark-channel/config.json` 写 `preferences.runIdleTimeoutMinutes: 0`（适合有意识跑多小时不出声的任务）。
+
+### 4. 故障自检命令
+
+```bash
+launchctl list | grep lark-channel             # daemon 是否被 launchd 加载
+tail -f ~/.lark-channel/logs/daemon-stderr.log  # 最新错误日志
+lark-channel-bridge restart                     # 直接重启
+lark-channel-bridge unregister && lark-channel-bridge start  # 彻底清除再装
+```
+
 ## 常见问题
 
 **Claude 挂住不回复**：通常是 `claude` CLI 本身没登录，或者 session 指向了不存在的 cwd。发 `/status` 看当前状态；`/new` 重开会话往往就好。
 
-**Claude 子进程假死（卡片停在最后一帧不动）**：从 0.1.20 起支持 idle 探活：claude 一段时间没输出就被 SIGTERM kill，卡片末尾会标 "⏱ N 分钟无响应，已自动终止"。默认关闭。开启方式：`/config` 设全局值（分钟），或 `/timeout 10` 只对当前 session 生效；`/timeout off` 关掉某个 session 的探活；`/timeout default` 清掉 session 覆盖回退到全局。
+**Claude 子进程假死（卡片停在最后一帧不动）**：bridge 默认 30 分钟无 stream 事件就 SIGTERM kill，卡片末尾会标 "⏱ N 分钟无响应，已自动终止"。详见上面 "远程运维 / 出门部署 SOP" 第 3 节。
 
 **图片发过去 Claude 说看不到**：升级到最新版，0.1.0 之前的版本有文件名去重 bug。
 
