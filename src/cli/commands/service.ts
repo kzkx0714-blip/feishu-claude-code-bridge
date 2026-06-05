@@ -1,7 +1,11 @@
 import { ClaudeAdapter } from '../../agent/claude/adapter';
 import { isComplete } from '../../config/schema';
 import { loadConfig } from '../../config/store';
-import { daemonStderrPath, daemonStdoutPath } from '../../daemon/paths';
+import {
+  daemonStderrPath,
+  daemonStdoutPath,
+  ensureNotRunningUnderNpx,
+} from '../../daemon/paths';
 import {
   getServiceAdapter,
   type ServiceAdapter,
@@ -158,6 +162,13 @@ async function reportConnectAfter(
  * they've switched runtime versions or updated their PATH since last install.
  */
 export async function runServiceStart(opts: ServiceStartOptions = {}): Promise<void> {
+  // First gate: if we're under npx, refuse before any side effect. The plist
+  // would otherwise hard-code an _npx cache path that npm GCs out from under
+  // us, and the operator only finds out after a daemon restart fails — which
+  // is the worst time for the failure (they're away from the machine).
+  // runServiceRestart doesn't need the same guard: it reuses the existing
+  // plist and never goes through this path on first registration anyway.
+  ensureNotRunningUnderNpx();
   const adapter = requireAdapter('start');
   await ensureBridgeConfigured();
   // Run the same lark-cli check as `bridge run` BEFORE writing the
